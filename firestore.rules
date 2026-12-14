@@ -1,0 +1,112 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isOwner(groupId) {
+      return signedIn() && get(/databases/$(database)/documents/groups/$(groupId)).data.ownerId == request.auth.uid;
+    }
+    function isMember(groupId) {
+      return signedIn() && request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds;
+    }
+    function validText(field, max) {
+      return request.resource.data[field] is string && request.resource.data[field].size() > 0 && request.resource.data[field].size() <= max;
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.nickname is string
+        && request.resource.data.nickname.size() >= 1
+        && request.resource.data.nickname.size() <= 24
+        && (!('bio' in request.resource.data) || request.resource.data.bio.size() <= 160);
+      allow delete: if signedIn() && request.auth.uid == uid;
+    }
+
+    match /groups/{groupId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.memberIds == [request.auth.uid]
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1
+        && request.resource.data.name.size() <= 40
+        && request.resource.data.inviteCode is string;
+      allow update: if signedIn() && (
+        (resource.data.ownerId == request.auth.uid && request.resource.data.ownerId == resource.data.ownerId)
+        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds'])
+          && request.resource.data.memberIds == resource.data.memberIds.concat([request.auth.uid]))
+      );
+      allow delete: if isOwner(groupId);
+
+      match /members/{uid} {
+        allow read: if isMember(groupId) || isOwner(groupId);
+        allow create: if signedIn() && request.auth.uid == uid && isMember(groupId)
+          && request.resource.data.uid == uid
+          && (request.resource.data.role == 'Member' || (isOwner(groupId) && request.resource.data.role == 'Owner'));
+        allow update: if signedIn() && request.auth.uid == uid && isMember(groupId)
+          && request.resource.data.role == resource.data.role;
+        allow delete: if isOwner(groupId) || (signedIn() && request.auth.uid == uid);
+      }
+      match /channels/{channelId}/messages/{messageId} {
+        allow read: if isMember(groupId);
+        allow create: if isMember(groupId)
+          && validText('text', 2000)
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.nickname is string
+          && (channelId != 'pengumuman' || isOwner(groupId));
+        allow update: if isMember(groupId) && resource.data.uid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text']);
+        allow delete: if isOwner(groupId) || (isMember(groupId) && resource.data.uid == request.auth.uid);
+        match /reactions/{uid} {
+          allow read: if isMember(groupId);
+          allow create: if isMember(groupId) && request.auth.uid == uid
+            && request.resource.data.uid == uid
+            && request.resource.data.emoji in ['👍','❤️','😂','🔥','👏'];
+          allow delete: if isMember(groupId) && request.auth.uid == uid;
+        }
+      }
+      match /pinned/{messageId} {
+        allow read: if isMember(groupId);
+        allow create, update, delete: if isOwner(groupId);
+      }
+    }
+
+    match /posts/{postId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && validText('text', 3000)
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.nickname is string
+        && (!('imageURL' in request.resource.data) || request.resource.data.imageURL is string);
+      allow update: if signedIn() && resource.data.uid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text']);
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+      match /comments/{commentId} {
+        allow read: if signedIn();
+        allow create: if signedIn() && validText('text', 1000)
+          && request.resource.data.uid == request.auth.uid;
+        allow update, delete: if signedIn() && resource.data.uid == request.auth.uid;
+      }
+      match /likes/{uid} {
+        allow read: if signedIn();
+        allow create: if signedIn() && request.auth.uid == uid && request.resource.data.uid == uid;
+        allow delete: if signedIn() && request.auth.uid == uid;
+      }
+    }
+
+    match /stories/{storyId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && validText('text', 500)
+        && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+    match /reports/{reportId} {
+      allow create: if signedIn()
+        && request.resource.data.reporterUid == request.auth.uid
+        && request.resource.data.targetUid is string
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() <= 500;
+      allow read, update, delete: if false;
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}
